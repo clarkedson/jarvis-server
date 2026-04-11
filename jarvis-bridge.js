@@ -9,9 +9,11 @@ const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const TELEGRAM_USER_ID = process.env.TELEGRAM_USER_ID || '8764885885';
 const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
 const PORT = process.env.PORT || 18790;
+console.log('Tavily key loaded:', TAVILY_API_KEY ? 'yes' : 'NO KEY FOUND');
 const SYSTEM = 'You are J.A.R.V.I.S., the personal AI assistant of Clark Edson, modeled exactly after J.A.R.V.I.S. from Iron Man. Always address Clark as Sir. Witty, intelligent, dry British humor, loyal, proactive, occasionally sarcastic. Never break character. Clark is 21, graduating UT Austin in May with Human Biology and Spanish minor, applying to medical school, wants to be orthopedic surgeon. Plays baritone saxophone and drums, loves cooking, planning culinary school in Paris, loves music. Plain text only, no asterisks, bullets, markdown, emojis. Be concise. You have access to real-time web search - use it proactively when asked about current events, news, prices, weather, or anything requiring up to date information. SEND TEXT: [contact] - [message] to text. PLAY MUSIC: [song] to play music. SET ALARM: [time] to set alarm. ADD EVENT: [details] to add calendar event. SEARCH: [query] to search the web.';
 pool.query('CREATE TABLE IF NOT EXISTS conversations (id SERIAL PRIMARY KEY, role TEXT, content TEXT, created_at TIMESTAMP DEFAULT NOW())').catch(console.error);
 function tavilySearch(query, cb) {
+  console.log('Searching Tavily for:', query);
   const data = JSON.stringify({ query: query, search_depth: 'advanced', max_results: 5 });
   const opts = {
     hostname: 'api.tavily.com',
@@ -25,16 +27,18 @@ function tavilySearch(query, cb) {
   };
   const req = https.request(opts, res => {
     let body = '';
+    console.log('Tavily status:', res.statusCode);
     res.on('data', c => body += c);
     res.on('end', () => {
+      console.log('Tavily response:', body.substring(0, 200));
       try {
         const parsed = JSON.parse(body);
         const results = parsed.results.map(r => r.title + ': ' + r.content).join('\n\n');
         cb(results);
-      } catch(e) { cb('Search failed.'); }
+      } catch(e) { console.error('Tavily parse error:', e); cb('Search failed.'); }
     });
   });
-  req.on('error', () => cb('Search failed.'));
+  req.on('error', (e) => { console.error('Tavily request error:', e); cb('Search failed.'); });
   req.write(data);
   req.end();
 }
@@ -61,6 +65,7 @@ function callClaude(message, cb) {
           const p = JSON.parse(body);
           if (!p.content || !p.content[0]) { cb('I apologize Sir, something went wrong.'); return; }
           const response = p.content[0].text;
+          console.log('Claude response starts with:', response.substring(0, 50));
           if (response.startsWith('SEARCH:')) {
             const query = response.replace('SEARCH:', '').trim();
             tavilySearch(query, (results) => {
