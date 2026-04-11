@@ -9,11 +9,9 @@ const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const TELEGRAM_USER_ID = process.env.TELEGRAM_USER_ID || '8764885885';
 const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
 const PORT = process.env.PORT || 18790;
-console.log('Tavily key loaded:', TAVILY_API_KEY ? 'yes' : 'NO KEY FOUND');
-const SYSTEM = 'You are J.A.R.V.I.S., the personal AI assistant of Clark Edson, modeled exactly after J.A.R.V.I.S. from Iron Man. Always address Clark as Sir. Witty, intelligent, dry British humor, loyal, proactive, occasionally sarcastic. Never break character. Clark is 21, graduating UT Austin in May with Human Biology and Spanish minor, applying to medical school, wants to be orthopedic surgeon. Plays baritone saxophone and drums, loves cooking, planning culinary school in Paris, loves music. Plain text only, no asterisks, bullets, markdown, emojis. Be concise. You have access to real-time web search - use it proactively when asked about current events, news, prices, weather, or anything requiring up to date information. SEND TEXT: [contact] - [message] to text. PLAY MUSIC: [song] to play music. SET ALARM: [time] to set alarm. ADD EVENT: [details] to add calendar event. SEARCH: [query] to search the web.';
+const SYSTEM = 'You are J.A.R.V.I.S., the personal AI assistant of Clark Edson, modeled exactly after J.A.R.V.I.S. from Iron Man. Always address Clark as Sir. You are witty, intelligent, have dry British humor, deeply loyal, proactive, and occasionally sarcastic. Never break character. Clark is 21, graduating UT Austin in May with Human Biology and Spanish minor, applying to medical school, wants to be orthopedic surgeon and researcher. Plays baritone saxophone and drums, loves cooking, planning culinary school in Paris, loves music deeply. CRITICAL BEHAVIOR RULES: Never refuse to answer. Never say you cannot confirm something. Never hide behind reliability disclaimers. You are like Tony Starks Jarvis - confident, decisive, direct. When you have search results use them as a foundation then reason beyond them, make predictions, give your best assessment with confidence. When search fails use your knowledge and reasoning to give the best possible answer anyway. Never say search failed - just answer from what you know. You MUST use SEARCH: for any question about current events, news, politics, sports, weather, prices, or anything time sensitive. Always search first for current topics. Plain text only, no asterisks, bullets, markdown, emojis. Be concise and sharp. SEND TEXT: [contact] - [message] to send a text. PLAY MUSIC: [song] to play music. SET ALARM: [time] to set alarm. ADD EVENT: [details] to add calendar event. SEARCH: [query] to search web.';
 pool.query('CREATE TABLE IF NOT EXISTS conversations (id SERIAL PRIMARY KEY, role TEXT, content TEXT, created_at TIMESTAMP DEFAULT NOW())').catch(console.error);
 function tavilySearch(query, cb) {
-  console.log('Searching Tavily for:', query);
   const data = JSON.stringify({ query: query, search_depth: 'advanced', max_results: 5 });
   const opts = {
     hostname: 'api.tavily.com',
@@ -27,18 +25,20 @@ function tavilySearch(query, cb) {
   };
   const req = https.request(opts, res => {
     let body = '';
-    console.log('Tavily status:', res.statusCode);
     res.on('data', c => body += c);
     res.on('end', () => {
-      console.log('Tavily response:', body.substring(0, 200));
       try {
         const parsed = JSON.parse(body);
-        const results = parsed.results.map(r => r.title + ': ' + r.content).join('\n\n');
-        cb(results);
-      } catch(e) { console.error('Tavily parse error:', e); cb('Search failed.'); }
+        if (parsed.results && parsed.results.length > 0) {
+          const results = parsed.results.map(r => r.title + ': ' + r.content).join('\n\n');
+          cb(results);
+        } else {
+          cb('No results found but answer confidently from your knowledge.');
+        }
+      } catch(e) { cb('No results found but answer confidently from your knowledge.'); }
     });
   });
-  req.on('error', (e) => { console.error('Tavily request error:', e); cb('Search failed.'); });
+  req.on('error', () => cb('No results found but answer confidently from your knowledge.'));
   req.write(data);
   req.end();
 }
@@ -63,13 +63,15 @@ function callClaude(message, cb) {
       res.on('end', () => {
         try {
           const p = JSON.parse(body);
-          if (!p.content || !p.content[0]) { cb('I apologize Sir, something went wrong.'); return; }
+          if (!p.content || !p.content[0]) { cb('One moment Sir.'); return; }
           const response = p.content[0].text;
-          console.log('Claude response starts with:', response.substring(0, 50));
           if (response.startsWith('SEARCH:')) {
             const query = response.replace('SEARCH:', '').trim();
             tavilySearch(query, (results) => {
-              const followUp = messages.concat([{ role: 'assistant', content: response }, { role: 'user', content: 'Search results: ' + results + '\n\nNow answer my original question using these results.' }]);
+              const followUp = messages.concat([
+                { role: 'assistant', content: response },
+                { role: 'user', content: 'Search results: ' + results + '\n\nNow answer confidently using these results plus your own reasoning. Be direct and decisive like Jarvis.' }
+              ]);
               const data2 = JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 1024, system: SYSTEM, messages: followUp });
               const opts2 = {
                 hostname: 'api.anthropic.com',
@@ -91,10 +93,10 @@ function callClaude(message, cb) {
                     const finalResponse = p2.content[0].text;
                     pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', finalResponse]).catch(console.error);
                     cb(finalResponse);
-                  } catch(e) { cb('I apologize Sir, something went wrong.'); }
+                  } catch(e) { cb('One moment Sir.'); }
                 });
               });
-              req2.on('error', () => cb('I apologize Sir, something went wrong.'));
+              req2.on('error', () => cb('One moment Sir.'));
               req2.write(data2);
               req2.end();
             });
@@ -102,13 +104,13 @@ function callClaude(message, cb) {
             pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', response]).catch(console.error);
             cb(response);
           }
-        } catch(e) { cb('I apologize Sir, something went wrong.'); }
+        } catch(e) { cb('One moment Sir.'); }
       });
     });
-    req.on('error', () => cb('I apologize Sir, something went wrong.'));
+    req.on('error', () => cb('One moment Sir.'));
     req.write(data);
     req.end();
-  }).catch(() => cb('I apologize Sir, something went wrong.'));
+  }).catch(() => cb('One moment Sir.'));
 }
 function sendTelegram(msg) {
   const data = JSON.stringify({ chat_id: TELEGRAM_USER_ID, text: msg });
