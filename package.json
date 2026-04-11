@@ -1,1 +1,1 @@
-{"name":"jarvis-server","version":"1.0.0","main":"jarvis-bridge.js","scripts":{"start":"node jarvis-bridge.js"}}
+{"name":"jarvis-server","version":"1.0.0","main":"jarvis-bridge.js","scripts":{"start":"node jarvis-bridge.js"},"dependencies":{"pg":"^8.20.0"}}
