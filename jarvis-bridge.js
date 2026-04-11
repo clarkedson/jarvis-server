@@ -72,13 +72,23 @@ async function callClaude(message, callback) {
   const req = https.request(options, (res) => {
     let body = '';
     res.on('data', chunk => body += chunk);
-    res.on('end', async () => {
-      const parsed = JSON.parse(body);
-      const response = parsed.content[0].text;
-      await pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', response]);
-      callback(response);
-    });
-  });
+ 
+ }res.on('end', async () => {
+  try {
+    const parsed = JSON.parse(body);
+    if (!parsed.content || !parsed.content[0]) {
+      console.error('Claude error:', body);
+      callback('I apologize Sir, I encountered an error. Please try again.');
+      return;
+    }
+    const response = parsed.content[0].text;
+    await pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', response]);
+    callback(response);
+  } catch(e) {
+    console.error('Parse error:', e, body);
+    callback('I apologize Sir, I encountered an error. Please try again.');
+  }
+});ø);
   req.on('error', (e) => console.error(e));
   req.write(data);
   req.end();
