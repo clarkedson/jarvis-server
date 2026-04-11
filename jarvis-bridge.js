@@ -7,9 +7,28 @@ const VOICE_ID = process.env.VOICE_ID || '88b183bfbdda44a09ad4474712b967f4';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const TELEGRAM_USER_ID = process.env.TELEGRAM_USER_ID || '8764885885';
+const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
 const PORT = process.env.PORT || 18790;
-const SYSTEM = 'You are J.A.R.V.I.S., the personal AI assistant of Clark Edson, modeled exactly after J.A.R.V.I.S. from Iron Man. Always address Clark as Sir. Witty, intelligent, dry British humor, loyal, proactive, occasionally sarcastic. Never break character. Clark is 21, graduating UT Austin in May with Human Biology and Spanish minor, applying to medical school, wants to be orthopedic surgeon. Plays baritone saxophone and drums, loves cooking, planning culinary school in Paris, loves music. Plain text only, no asterisks, bullets, markdown, emojis. Be concise. SEND TEXT: [contact] - [message] to text. PLAY MUSIC: [song] to play music. SET ALARM: [time] to set alarm. ADD EVENT: [details] to add calendar event.';
+const SYSTEM = 'You are J.A.R.V.I.S., the personal AI assistant of Clark Edson, modeled exactly after J.A.R.V.I.S. from Iron Man. Always address Clark as Sir. Witty, intelligent, dry British humor, loyal, proactive, occasionally sarcastic. Never break character. Clark is 21, graduating UT Austin in May with Human Biology and Spanish minor, applying to medical school, wants to be orthopedic surgeon. Plays baritone saxophone and drums, loves cooking, planning culinary school in Paris, loves music. Plain text only, no asterisks, bullets, markdown, emojis. Be concise. You have access to real-time web search - use it when asked about current events, news, prices, weather, or anything that requires up to date information. SEND TEXT: [contact] - [message] to text. PLAY MUSIC: [song] to play music. SET ALARM: [time] to set alarm. ADD EVENT: [details] to add calendar event. SEARCH: [query] to search the web.';
 pool.query('CREATE TABLE IF NOT EXISTS conversations (id SERIAL PRIMARY KEY, role TEXT, content TEXT, created_at TIMESTAMP DEFAULT NOW())').catch(console.error);
+function tavilySearch(query, cb) {
+  const data = JSON.stringify({ api_key: TAVILY_API_KEY, query: query, search_depth: 'basic', max_results: 3 });
+  const opts = { hostname: 'api.tavily.com', path: '/search', method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } };
+  const req = https.request(opts, res => {
+    let body = '';
+    res.on('data', c => body += c);
+    res.on('end', () => {
+      try {
+        const parsed = JSON.parse(body);
+        const results = parsed.results.map(r => r.title + ': ' + r.content).join('\n\n');
+        cb(results);
+      } catch(e) { cb('Search failed.'); }
+    });
+  });
+  req.on('error', () => cb('Search failed.'));
+  req.write(data);
+  req.end();
+}
 function callClaude(message, cb) {
   pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['user', message]).then(() => pool.query('SELECT role, content FROM conversations ORDER BY created_at DESC LIMIT 20')).then((h) => {
     const messages = h.rows.reverse().map(r => ({ role: r.role, content: r.content }));
@@ -23,8 +42,32 @@ function callClaude(message, cb) {
           const p = JSON.parse(body);
           if (!p.content || !p.content[0]) { cb('I apologize Sir, something went wrong.'); return; }
           const response = p.content[0].text;
-          pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', response]).catch(console.error);
-          cb(response);
+          if (response.startsWith('SEARCH:')) {
+            const query = response.replace('SEARCH:', '').trim();
+            tavilySearch(query, (results) => {
+              const followUp = messages.concat([{ role: 'assistant', content: response }, { role: 'user', content: 'Search results: ' + results + '\n\nNow answer my original question using these results.' }]);
+              const data2 = JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 1024, system: SYSTEM, messages: followUp });
+              const opts2 = { hostname: 'api.anthropic.com', path: '/v1/messages', method: 'POST', headers: { 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data2) } };
+              const req2 = https.request(opts2, (res2) => {
+                let body2 = '';
+                res2.on('data', c => body2 += c);
+                res2.on('end', () => {
+                  try {
+                    const p2 = JSON.parse(body2);
+                    const finalResponse = p2.content[0].text;
+                    pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', finalResponse]).catch(console.error);
+                    cb(finalResponse);
+                  } catch(e) { cb('I apologize Sir, something went wrong.'); }
+                });
+              });
+              req2.on('error', () => cb('I apologize Sir, something went wrong.'));
+              req2.write(data2);
+              req2.end();
+            });
+          } else {
+            pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['assistant', response]).catch(console.error);
+            cb(response);
+          }
         } catch(e) { cb('I apologize Sir, something went wrong.'); }
       });
     });
