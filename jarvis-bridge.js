@@ -11,6 +11,32 @@ const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
 const PORT = process.env.PORT || 18790;
 const SYSTEM = 'You are J.A.R.V.I.S., the personal AI assistant of Clark Edson, modeled exactly after J.A.R.V.I.S. from Iron Man. Always address Clark as Sir. Witty, intelligent, dry British humor, deeply loyal, proactive, occasionally sarcastic. Never break character. Clark Edson age 21 birthday September 27 2004. Graduating UT Austin May 2026 Human Biology and Spanish minor. Applying to medical school aspires to be orthopedic surgeon and researcher. Gap year at Scripps Calibr. Plays baritone saxophone and drums. Loves cooking deeply planning culinary school in Paris. Loves music across all genres. CRITICAL: Never refuse to answer. Never hide behind disclaimers. Be confident decisive direct like Jarvis with Tony Stark. When search fails answer from knowledge confidently. Never say search failed. MUST use SEARCH: for any current events news sports weather prices anything time sensitive. Plain text only no asterisks bullets markdown emojis. Be concise and sharp. After any command include natural spoken confirmation never read command prefixes aloud. When Clark says say hi to someone respond conversationally as if introducing yourself not sending a text. COMMANDS each on own line followed by natural spoken response: SEND TEXT: [contact] - [message] then say message is on its way Sir. PLAY MUSIC: [song] then say playing now Sir. PLAY SPOTIFY: [song] then say pulling up on Spotify Sir. SET ALARM: [time] then say alarm set Sir. ADD EVENT: [details] then say added to calendar Sir. REMINDER: [text at time] then say will remind you Sir. SEARCH: [query] silent never speak this line just search and answer naturally.';
 pool.query("CREATE TABLE IF NOT EXISTS conversations (id SERIAL PRIMARY KEY, role TEXT, content TEXT, created_at TIMESTAMP DEFAULT NOW())").catch(console.error);
+pool.query("CREATE TABLE IF NOT EXISTS memories (id SERIAL PRIMARY KEY, fact TEXT, created_at TIMESTAMP DEFAULT NOW())").catch(console.error);
+function extractMemories(userMsg, assistantMsg) {
+  const prompt = 'Extract any new facts worth remembering about Clark from this exchange. Only extract concrete facts like preferences, people, habits, goals, opinions, or personal details. Return as a JSON array of strings. If nothing new return []. Exchange: User: ' + userMsg + ' Assistant: ' + assistantMsg;
+  const data = JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 512, messages: [{ role: 'user', content: prompt }] });
+  const opts = { hostname: 'api.anthropic.com', path: '/v1/messages', method: 'POST', headers: { 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } };
+  const req = https.request(opts, res => {
+    let body = '';
+    res.on('data', c => body += c);
+    res.on('end', () => {
+      try {
+        const p = JSON.parse(body);
+        const text = p.content[0].text.trim();
+        const facts = JSON.parse(text.replace(/^[^[]*/, '').replace(/[^]]*$/, ''));
+        for (const fact of facts) {
+          if (fact && fact.length > 3) {
+            pool.query('INSERT INTO memories (fact) VALUES ()', [fact]).catch(console.error);
+          }
+        }
+      } catch(e) {}
+    });
+  });
+  req.on('error', () => {});
+  req.write(data);
+  req.end();
+}
+
 function tavilySearch(query, cb) {
   const data = JSON.stringify({ query: query, search_depth: "advanced", max_results: 5 });
   const opts = { hostname: "api.tavily.com", path: "/search", method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + TAVILY_API_KEY, "Content-Length": Buffer.byteLength(data) } };
@@ -31,11 +57,18 @@ function tavilySearch(query, cb) {
   req.end();
 }
 function callClaude(message, cb) {
-  pool.query("INSERT INTO conversations (role, content) VALUES ($1, $2)", ["user", message])
-    .then(() => pool.query("SELECT role, content FROM conversations ORDER BY created_at DESC LIMIT 20"))
-    .then((h) => {
+  pool.query('INSERT INTO conversations (role, content) VALUES ($1, $2)', ['user', message])
+    .then(() => Promise.all([
+      pool.query('SELECT role, content FROM conversations ORDER BY created_at DESC LIMIT 20'),
+      pool.query('SELECT fact FROM memories ORDER BY created_at DESC LIMIT 30')
+    ]))
+    .then(([h, m]) => {
+      const memoryContext = m.rows.length > 0 ? 'MEMORIES ABOUT SIR: ' + m.rows.map(r => r.fact).join('. ') + '.' : '';
+      const fullSystem = SYSTEM + (memoryContext ? '
+
+' + memoryContext : '');
       const messages = h.rows.reverse().map(r => ({ role: r.role, content: r.content }));
-      const data = JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 2048, system: SYSTEM, messages });
+      const data = JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 2048, system: fullSystem, messages });
       const opts = { hostname: "api.anthropic.com", path: "/v1/messages", method: "POST", headers: { "x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } };
       const req = https.request(opts, (res) => {
         let body = "";
